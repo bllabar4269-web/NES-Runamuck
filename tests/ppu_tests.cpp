@@ -120,10 +120,62 @@ private:
     std::filesystem::path path_;
 };
 
+class TemporaryMmc3Rom {
+public:
+    TemporaryMmc3Rom()
+        : path_(std::filesystem::temp_directory_path() /
+                ("runamuck-mmc3-ppu-" +
+                 std::to_string(std::chrono::steady_clock::now()
+                                    .time_since_epoch()
+                                    .count()) +
+                 ".nes")) {
+        constexpr std::size_t headerSize = 16;
+        constexpr std::size_t prgSize = 0x8000;
+        constexpr std::size_t chrSize = 0x2000;
+        std::vector<std::uint8_t> bytes(headerSize + prgSize + chrSize);
+        bytes[0] = 'N';
+        bytes[1] = 'E';
+        bytes[2] = 'S';
+        bytes[3] = 0x1a;
+        bytes[4] = 2;
+        bytes[5] = 1;
+        bytes[6] = 0x40;
+
+        std::ofstream file(path_, std::ios::binary);
+        if (!file) {
+            throw std::runtime_error("Could not create temporary MMC3 ROM file.");
+        }
+        file.write(
+            reinterpret_cast<const char*>(bytes.data()),
+            static_cast<std::streamsize>(bytes.size()));
+        if (!file) {
+            throw std::runtime_error("Could not write temporary MMC3 ROM file.");
+        }
+    }
+
+    ~TemporaryMmc3Rom() {
+        std::error_code error;
+        std::filesystem::remove(path_, error);
+    }
+
+    const std::filesystem::path& path() const {
+        return path_;
+    }
+
+private:
+    std::filesystem::path path_;
+};
+
 void writeVram(runamuck::Ppu& ppu, std::uint16_t address, std::uint8_t value) {
     ppu.writeRegister(0x2006, static_cast<std::uint8_t>(address >> 8));
     ppu.writeRegister(0x2006, static_cast<std::uint8_t>(address));
     ppu.writeRegister(0x2007, value);
+}
+
+void enableMmc3Irq(runamuck::Cartridge& cartridge) {
+    cartridge.cpuWrite(0xc000, 0);
+    cartridge.cpuWrite(0xc001, 0);
+    cartridge.cpuWrite(0xe001, 0);
 }
 
 } // namespace
@@ -163,6 +215,7 @@ int main() {
 
     runamuck::Ppu scrollPpu;
     scrollPpu.setCartridge(cartridge);
+    scrollPpu.setDotRendererEnabled(false);
     for (std::uint16_t row = 0; row < 8; ++row) {
         writeVram(scrollPpu, row, 0xff);
         writeVram(
@@ -205,7 +258,6 @@ int main() {
 
     auto dotPpu = std::make_unique<runamuck::Ppu>();
     dotPpu->setCartridge(cartridge);
-    dotPpu->setDotRendererEnabled(true);
     for (std::uint16_t row = 0; row < 8; ++row) {
         writeVram(*dotPpu, row, 0xff);
         writeVram(*dotPpu, static_cast<std::uint16_t>(0x0008 + row), 0x00);
@@ -216,6 +268,55 @@ int main() {
     require(dotPpu->framebuffer()[runamuck::Ppu::width] == 0xff001e74,
             "renders background pixels through the dot fetch pipeline");
 
+    TemporaryMmc3Rom mmc3Rom;
+    auto mmc3Cartridge = std::make_shared<runamuck::Cartridge>(
+        runamuck::Cartridge::load(mmc3Rom.path()));
+    auto mmc3LowTablesPpu = std::make_unique<runamuck::Ppu>();
+    mmc3LowTablesPpu->setCartridge(mmc3Cartridge);
+    enableMmc3Irq(*mmc3Cartridge);
+    mmc3LowTablesPpu->writeRegister(0x2001, 0x18);
+    mmc3LowTablesPpu->clock(3u * 341u);
+    require(!mmc3Cartridge->irqPending(),
+            "does not clock MMC3 IRQs when both pattern tables have A12 low");
+
+    auto mmc3SpriteIrqCartridge = std::make_shared<runamuck::Cartridge>(
+        runamuck::Cartridge::load(mmc3Rom.path()));
+    auto mmc3SpriteIrqPpu = std::make_unique<runamuck::Ppu>();
+    mmc3SpriteIrqPpu->setCartridge(mmc3SpriteIrqCartridge);
+    enableMmc3Irq(*mmc3SpriteIrqCartridge);
+    mmc3SpriteIrqPpu->writeRegister(0x2000, 0x08);
+    mmc3SpriteIrqPpu->writeRegister(0x2001, 0x18);
+    mmc3SpriteIrqPpu->clock(341u);
+    require(mmc3SpriteIrqCartridge->irqPending(),
+            "clocks MMC3 IRQs on a qualified high-A12 sprite fetch");
+
+    auto mmc3BackgroundIrqCartridge = std::make_shared<runamuck::Cartridge>(
+        runamuck::Cartridge::load(mmc3Rom.path()));
+    auto mmc3BackgroundIrqPpu = std::make_unique<runamuck::Ppu>();
+    mmc3BackgroundIrqPpu->setCartridge(mmc3BackgroundIrqCartridge);
+    enableMmc3Irq(*mmc3BackgroundIrqCartridge);
+    mmc3BackgroundIrqPpu->writeRegister(0x2000, 0x10);
+    mmc3BackgroundIrqPpu->writeRegister(0x2001, 0x18);
+    mmc3BackgroundIrqPpu->clock(341u);
+    require(mmc3BackgroundIrqCartridge->irqPending(),
+            "clocks MMC3 IRQs on a qualified high-A12 background fetch");
+
+    auto mmc3FilterCartridge = std::make_shared<runamuck::Cartridge>(
+        runamuck::Cartridge::load(mmc3Rom.path()));
+    enableMmc3Irq(*mmc3FilterCartridge);
+    for (int cycle = 0; cycle < 7; ++cycle) {
+        mmc3FilterCartridge->clockPpuAddress(0x0000);
+    }
+    mmc3FilterCartridge->clockPpuAddress(0x1000);
+    require(!mmc3FilterCartridge->irqPending(),
+            "ignores MMC3 A12 rises after fewer than eight low PPU cycles");
+    for (int cycle = 0; cycle < 8; ++cycle) {
+        mmc3FilterCartridge->clockPpuAddress(0x0000);
+    }
+    mmc3FilterCartridge->clockPpuAddress(0x1000);
+    require(mmc3FilterCartridge->irqPending(),
+            "accepts MMC3 A12 rises after eight low PPU cycles");
+
     TemporaryMmc2Rom mmc2Rom;
     auto mmc2Cartridge = std::make_shared<runamuck::Cartridge>(
         runamuck::Cartridge::load(mmc2Rom.path()));
@@ -223,6 +324,7 @@ int main() {
     mmc2Cartridge->cpuWrite(0xc000, 0);
     runamuck::Ppu mmc2Ppu;
     mmc2Ppu.setCartridge(mmc2Cartridge);
+    mmc2Ppu.setDotRendererEnabled(false);
     writeVram(mmc2Ppu, 0x2000, 0xfd);
     writeVram(mmc2Ppu, 0x3f01, 0x01);
     writeVram(mmc2Ppu, 0x3f02, 0x16);
@@ -239,6 +341,7 @@ int main() {
     mmc2SpriteCartridge->cpuWrite(0xc000, 0);
     auto mmc2SpritePpu = std::make_unique<runamuck::Ppu>();
     mmc2SpritePpu->setCartridge(mmc2SpriteCartridge);
+    mmc2SpritePpu->setDotRendererEnabled(false);
     mmc2SpritePpu->writeRegister(0x2003, 0);
     mmc2SpritePpu->writeRegister(0x2004, 0);
     mmc2SpritePpu->writeRegister(0x2004, 0xfd);
@@ -258,6 +361,7 @@ int main() {
 
     runamuck::Ppu spritePpu;
     spritePpu.setCartridge(cartridge);
+    spritePpu.setDotRendererEnabled(false);
     for (std::uint16_t row = 0; row < 8; ++row) {
         writeVram(spritePpu, row, 0xff);
         writeVram(spritePpu, static_cast<std::uint16_t>(0x0008 + row), 0x00);

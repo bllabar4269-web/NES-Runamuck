@@ -1,8 +1,7 @@
 #pragma once
 
-#include "runamuck/nes/Mapper.hpp"
-
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -19,13 +18,15 @@ public:
     std::uint8_t peek(std::uint16_t address);
     std::optional<std::size_t> peekChrBank(std::uint16_t address);
     void write(std::uint16_t address, std::uint8_t value);
+    void clockPpuAddress(std::uint16_t address);
+    bool irqPending() const noexcept;
 
 private:
     std::uint16_t mirrorAddress(std::uint16_t address) const;
 
-    std::array<std::uint8_t, 0x1000> nametableRam_{};
-    std::array<std::uint8_t, 0x20> paletteRam_{};
     std::shared_ptr<Cartridge> cartridge_;
+    std::array<std::uint8_t, 2048> nametableRam_{};
+    std::array<std::uint8_t, 32> paletteRam_{};
 };
 
 } // namespace runamuck

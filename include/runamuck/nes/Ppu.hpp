@@ -95,7 +95,7 @@ private:
     std::uint8_t cachedBackgroundPalette_ = 0;
     std::uint16_t backgroundStartV_ = 0;
     int backgroundAnchorX_ = 0;
-    bool dotRendererEnabled_ = false;
+    bool dotRendererEnabled_ = true;
     bool startupScrollPending_ = true;
     std::ostream* traceStream_ = nullptr;
 

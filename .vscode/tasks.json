@@ -8,6 +8,16 @@
 			"preset": "debug",
 			"problemMatcher": [],
 			"detail": "CMake template configure task"
+		},
+		{
+			"label": "Run Scanline Visual Test",
+			"type": "shell",
+			"command": "C:\\Users\\Macokner\\NES Emulator Build\\NES++Runamuck\\build\\scanline-msvc\\runamuck_visual.exe",
+			"args": [
+				"--scanline-test"
+			],
+			"isBackground": true,
+			"problemMatcher": []
 		}
 	]
 }

@@ -114,4 +114,14 @@ void PpuBus::write(std::uint16_t address, std::uint8_t value) {
     }
 }
 
+void PpuBus::clockPpuAddress(std::uint16_t address) {
+    if (cartridge_) {
+        cartridge_->clockPpuAddress(address);
+    }
+}
+
+bool PpuBus::irqPending() const noexcept {
+    return cartridge_ && cartridge_->irqPending();
+}
+
 } // namespace runamuck

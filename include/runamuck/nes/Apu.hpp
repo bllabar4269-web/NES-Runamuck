@@ -3,11 +3,14 @@
 #include <array>
 #include <cstdint>
 #include <vector>
+#include <functional>
 
 namespace runamuck {
 
     class Apu {
     public:
+       using DmcReadCallback = std::function<std::uint8_t(std::uint16_t)>; 
+
         static constexpr double cpuClockHz = 1789773.0;
         static constexpr int sampleRate = 44100;
 
@@ -19,8 +22,12 @@ namespace runamuck {
         std::uint8_t readStatus();
         void writeRegister(std::uint16_t address, std::uint8_t value);
 
+        void setDmcReadCallback(DmcReadCallback callback);
+        [[nodiscard]] std::uint8_t consumeDmcStallCycles() noexcept;
+
+
         [[nodiscard]] std::vector<float> consumeSamples();
-        [[nodiscard]] bool irqPending() const noexcept { return frameIrq_; }
+        [[nodiscard]] bool irqPending() const noexcept { return frameIrq_ || dmc_.irqPending; }
 
     private:
         struct Envelope {
@@ -93,6 +100,34 @@ namespace runamuck {
             [[nodiscard]] std::uint8_t output() const noexcept;
         };
 
+        struct DmcChannel {
+            bool irqEnabled = false;
+            bool loop = false;
+            bool irqPending = false;
+
+            std::uint16_t timerPeriod = 428;
+            std::uint16_t timerCounter = 0;
+
+            std::uint16_t sampleAddress = 0xC000;
+            std::uint16_t sampleLength = 1;
+            std::uint16_t currentAddress = 0xC000;
+            std::uint16_t bytesRemaining = 0;
+
+            std::uint8_t sampleBuffer = 0;
+            bool sampleBufferEmpty = true;
+
+            std::uint8_t shiftRegister = 0;
+            std::uint8_t bitsRemaining = 8;
+            bool silenceFlag = true;
+
+            std::uint8_t outputLevel = 0;
+
+            void restartSample() noexcept;
+            void clockTimer() noexcept;
+            [[nodiscard]] std::uint8_t output() const noexcept { return outputLevel; }
+        };
+
+        void fillDmcSampleBuffer();
         void clockQuarterFrame();
         void clockHalfFrame();
         [[nodiscard]] float mixOutput() const noexcept;
@@ -101,6 +136,11 @@ namespace runamuck {
         PulseChannel pulse2_{};
         TriangleChannel triangle_{};
         NoiseChannel noise_{};
+        DmcChannel dmc_{};
+
+        DmcReadCallback dmcReadCallback_{};
+        std::uint8_t dmcStallCycles_ = 0;
+
 
         bool fiveStepMode_ = false;
         bool irqInhibit_ = false;

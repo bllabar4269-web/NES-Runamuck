@@ -430,7 +430,7 @@ void Ppu::renderBackgroundPixel(int screenX) {
 }
 
 void Ppu::renderSprites(int scanline) {
-    if ((mask_ & 0x10u) == 0) {
+    if ((mask_ & 0x18u) == 0) {
         return;
     }
 
@@ -438,14 +438,16 @@ void Ppu::renderSprites(int scanline) {
     const int spriteHeight = tall ? 16 : 8;
     std::array<int, 8> selected{};
     int selectedCount = 0;
-    for (int sprite = 0; sprite < 64; ++sprite) {
-        const int top = static_cast<int>(oam_[static_cast<std::size_t>(sprite) * 4]) + 1;
-        if (scanline >= top && scanline < top + spriteHeight) {
-            if (selectedCount == 8) {
-                status_ |= 0x20u;
-                break;
+    if ((mask_ & 0x10u) != 0) {
+        for (int sprite = 0; sprite < 64; ++sprite) {
+            const int top = static_cast<int>(oam_[static_cast<std::size_t>(sprite) * 4]) + 1;
+            if (scanline >= top && scanline < top + spriteHeight) {
+                if (selectedCount == 8) {
+                    status_ |= 0x20u;
+                    break;
+                }
+                selected[static_cast<std::size_t>(selectedCount++)] = sprite;
             }
-            selected[static_cast<std::size_t>(selectedCount++)] = sprite;
         }
     }
     scanlineSelectedSpriteCount_ = static_cast<std::size_t>(selectedCount);
@@ -506,7 +508,15 @@ void Ppu::renderSprites(int scanline) {
         }
     }
 
-       if (traceStream_ && selectedCount > 0 && !traceSpriteLineLoggedThisFrame_) {
+    const std::uint16_t dummyAddress = tall
+        ? 0x1ff0u
+        : ((control_ & 0x08u) ? 0x1ff0u : 0x0ff0u);
+    for (int emptySlot = selectedCount; emptySlot < 8; ++emptySlot) {
+        (void)bus_.read(dummyAddress);
+        (void)bus_.read(static_cast<std::uint16_t>(dummyAddress + 8u));
+    }
+
+    if (traceStream_ && selectedCount > 0 && !traceSpriteLineLoggedThisFrame_) {
         traceSpriteLineLoggedThisFrame_ = true;
         traceSpriteLinePending_ = true;
     }
@@ -600,6 +610,25 @@ void Ppu::clockBackgroundPipeline() {
         const std::uint16_t patternAddress = static_cast<std::uint16_t>(
             patternBase + static_cast<std::uint16_t>(nextTileId_) * 16u + fineY);
         nextTileLow_ = bus_.read(patternAddress);
+        if (traceStream_ && (scanline_ == 140 || scanline_ == 160) &&
+            cycle_ == 69) {
+            const auto chrBank = debugChrBank(patternAddress);
+            *traceStream_ << "CHR fetch SL=" << scanline_
+                          << " cycle=" << cycle_ << " ctrl=$" << std::hex
+                          << static_cast<unsigned>(control_)
+                          << " pattern=$" << patternAddress
+                          << " tile=$" << static_cast<unsigned>(nextTileId_)
+                          << " chr4k=";
+            if (chrBank) {
+                *traceStream_ << std::dec << *chrBank;
+            } else {
+                *traceStream_ << "unmapped";
+            }
+            *traceStream_ << " low=$" << std::hex
+                          << static_cast<unsigned>(nextTileLow_)
+                          << std::dec << '\n';
+            traceStream_->flush();
+        }
         break;
     }
 
@@ -628,6 +657,57 @@ void Ppu::clock(std::uint32_t cycles) {
         ++cycle_;
         const bool rendering = (mask_ & 0x18u) != 0;
 
+        if (rendering && (scanline_ < height || scanline_ == 261)) {
+            std::uint16_t mapperAddress = 0;
+            const bool backgroundFetch =
+                (cycle_ >= 1 && cycle_ <= 256) ||
+                (cycle_ >= 321 && cycle_ <= 336);
+            const bool patternFetch = (cycle_ & 0x07u) == 5u ||
+                                      (cycle_ & 0x07u) == 7u;
+            const bool spritePatternFetch =
+                cycle_ >= 257 && cycle_ <= 320 &&
+                (((cycle_ - 257u) & 0x07u) == 4u ||
+                 ((cycle_ - 257u) & 0x07u) == 6u);
+
+            if (backgroundFetch && patternFetch && (control_ & 0x10u) != 0) {
+                mapperAddress = 0x1000u;
+            } else if (spritePatternFetch) {
+                bool spritePatternA12 = (control_ & 0x20u) != 0 ||
+                                        (control_ & 0x08u) != 0;
+                if ((control_ & 0x20u) != 0) {
+                    const int targetScanline = scanline_ == 261 ? 0 : scanline_ + 1;
+                    const int spriteSlot = static_cast<int>((cycle_ - 257u) / 8u);
+                    int selectedSlot = 0;
+                    std::uint8_t tile = 0xff;
+                    for (int sprite = 0; sprite < 64; ++sprite) {
+                        const std::size_t base = static_cast<std::size_t>(sprite) * 4;
+                        const int top = static_cast<int>(oam_[base]) + 1;
+                        if (targetScanline < top || targetScanline >= top + 16) {
+                            continue;
+                        }
+                        if (selectedSlot == spriteSlot) {
+                            tile = oam_[base + 1];
+                            break;
+                        }
+                        if (++selectedSlot == 8) {
+                            break;
+                        }
+                    }
+                    spritePatternA12 = (tile & 0x01u) != 0;
+                }
+                if (spritePatternA12) {
+                    mapperAddress = 0x1000u;
+                }
+            }
+            const bool irqWasPending = bus_.irqPending();
+            bus_.clockPpuAddress(mapperAddress);
+            if (traceStream_ && !irqWasPending && bus_.irqPending()) {
+                *traceStream_ << "Mapper IRQ pending scanline=" << scanline_
+                              << " dot=" << cycle_ << " A12=$"
+                              << std::hex << mapperAddress << std::dec << '\n';
+                traceStream_->flush();
+            }
+        }
         if (dotRendererEnabled_ && scanline_ == 261) {
             clockBackgroundPipeline();
             if (rendering && ((cycle_ >= 1 && cycle_ <= 256) || (cycle_ >= 321 && cycle_ <= 336))) {

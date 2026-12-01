@@ -49,6 +49,11 @@ void NesBus::removePpu() noexcept {
 
 void NesBus::setApu(std::shared_ptr<Apu> apu) {
     apu_ = std::move(apu);
+    if(apu_) {
+       apu_->setDmcReadCallback([this](std::uint16_t address) {
+           return read(address);
+       });
+    }
 }
 
 void NesBus::removeApu() noexcept {
@@ -63,6 +68,12 @@ void NesBus::setControllerButton(
         throw std::out_of_range("NES controller port must be 0 or 1.");
     }
     controllers_[port].setButton(button, pressed);
+}
+
+void NesBus::clockCpuCycle() {
+    if (ppu_) {
+        ppu_->clock(3);
+    }
 }
 
 std::uint8_t NesBus::read(std::uint16_t address) {

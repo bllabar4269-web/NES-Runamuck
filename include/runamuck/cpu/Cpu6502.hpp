@@ -25,7 +25,11 @@ public:
     std::uint8_t step();
     void nmi();
     void irq();
+    void setIrqLine(bool asserted) noexcept { irqLineAsserted_ = asserted; }
     void setTraceStream(std::ostream* stream) noexcept { traceStream_ = stream; }
+    void setDiagnosticTraceStream(std::ostream* stream) noexcept {
+        diagnosticTraceStream_ = stream;
+    }
 
     std::uint16_t pc = 0;
     std::uint8_t sp = 0xfd;
@@ -38,15 +42,21 @@ private:
     Bus& bus_;
     bool nmiPending_ = false;
     bool irqPending_ = false;
+    bool irqLineAsserted_ = false;
+    bool stepActive_ = false;
+    std::uint8_t stepBusCycles_ = 0;
     std::ostream* traceStream_ = nullptr;
+    std::ostream* diagnosticTraceStream_ = nullptr;
     std::uint16_t currentInstructionAddress_ = 0;
     std::uint8_t currentOpcode_ = 0;
     mutable std::uint32_t statusReadCount_ = 0;
     std::array<std::uint8_t, 64> lastShadowOamY_{};
     std::array<bool, 64> hasShadowOamY_{};
 
-    std::uint8_t read(std::uint16_t address) const;
+    std::uint8_t read(std::uint16_t address);
     void write(std::uint16_t address, std::uint8_t value);
+    void clockBusCycle();
+    std::uint8_t finishStep(std::uint8_t cycles);
     std::uint8_t fetch();
     std::uint16_t fetchWord();
 

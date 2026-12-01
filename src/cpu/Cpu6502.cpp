@@ -14,6 +14,7 @@ void Cpu6502::reset() {
     status = unusedFlag | interruptDisableFlag;
     nmiPending_ = false;
     irqPending_ = false;
+    irqLineAsserted_ = false;
 }
 
 void Cpu6502::nmi() {
@@ -24,7 +25,8 @@ void Cpu6502::irq() {
     irqPending_ = true;
 }
 
-std::uint8_t Cpu6502::read(std::uint16_t address) const {
+std::uint8_t Cpu6502::read(std::uint16_t address) {
+    clockBusCycle();
     const std::uint8_t value = bus_.read(address);
     if (traceStream_ && address >= 0x2000 && address < 0x4000 &&
         (address & 0x0007u) == 0x0002u) {
@@ -41,6 +43,7 @@ std::uint8_t Cpu6502::read(std::uint16_t address) const {
 }
 
 void Cpu6502::write(std::uint16_t address, std::uint8_t value) {
+    clockBusCycle();
     if (traceStream_) {
         if (address == 0x4014) {
             *traceStream_ << "CPU OAMDMA write pc=$" << std::hex
@@ -64,6 +67,32 @@ void Cpu6502::write(std::uint16_t address, std::uint8_t value) {
         }
     }
     bus_.write(address, value);
+    const bool mmc3RegisterWrite =
+        address == 0x8000 || address == 0x8001 ||
+        address == 0xc000 || address == 0xc001 ||
+        address == 0xe000 || address == 0xe001;
+    if (diagnosticTraceStream_ && mmc3RegisterWrite) {
+        *diagnosticTraceStream_ << "CPU mapper write pc=$" << std::hex
+                                << currentInstructionAddress_ << " addr=$" << address
+                                << " value=$" << static_cast<unsigned>(value)
+                                << std::dec << '\n';
+        diagnosticTraceStream_->flush();
+    }
+}
+
+void Cpu6502::clockBusCycle() {
+    if (stepActive_) {
+        bus_.clockCpuCycle();
+        ++stepBusCycles_;
+    }
+}
+
+std::uint8_t Cpu6502::finishStep(std::uint8_t cycles) {
+    while (stepBusCycles_ < cycles) {
+        clockBusCycle();
+    }
+    stepActive_ = false;
+    return cycles;
 }
 
 std::uint8_t Cpu6502::fetch() {
@@ -160,6 +189,9 @@ std::uint8_t Cpu6502::ror(std::uint8_t value) {
 }
 
 std::uint8_t Cpu6502::step() {
+    stepActive_ = true;
+    stepBusCycles_ = 0;
+
     if (nmiPending_) {
         nmiPending_ = false;
         push(static_cast<std::uint8_t>(pc >> 8));
@@ -167,16 +199,23 @@ std::uint8_t Cpu6502::step() {
         push((status & ~breakFlag) | unusedFlag);
         status = (status | interruptDisableFlag | unusedFlag) & ~breakFlag;
         pc = read(0xfffa) | (read(0xfffb) << 8);
-        return 7;
+        return finishStep(7);
     }
-    if (irqPending_ && !(status & interruptDisableFlag)) {
+    if ((irqPending_ || irqLineAsserted_) &&
+        !(status & interruptDisableFlag)) {
+        if (diagnosticTraceStream_) {
+            *diagnosticTraceStream_ << "CPU IRQ accepted pc=$" << std::hex << pc
+                                    << " status=$" << static_cast<unsigned>(status)
+                                    << std::dec << '\n';
+            diagnosticTraceStream_->flush();
+        }
         irqPending_ = false;
         push(static_cast<std::uint8_t>(pc >> 8));
         push(static_cast<std::uint8_t>(pc));
         push((status & ~breakFlag) | unusedFlag);
         status = (status | interruptDisableFlag | unusedFlag) & ~breakFlag;
         pc = read(0xfffe) | (read(0xffff) << 8);
-        return 7;
+        return finishStep(7);
     }
 
     currentInstructionAddress_ = pc;
@@ -366,7 +405,7 @@ std::uint8_t Cpu6502::step() {
         break;
     }
 
-    return cycles;
+    return finishStep(cycles);
 }
 
 } // namespace runamuck

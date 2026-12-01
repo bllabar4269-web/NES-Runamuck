@@ -2,6 +2,8 @@
 #include "runamuck/nes/NromMapper.hpp"
 #include "runamuck/nes/Mmc1Mapper.hpp"
 #include "runamuck/nes/Mmc2Mapper.hpp"
+#include "runamuck/nes/UxromMapper.hpp"
+#include "runamuck/nes/ExtendedMappers.hpp"
 
 #include <algorithm>
 #include <array>
@@ -145,6 +147,32 @@ Cartridge Cartridge::load(const std::filesystem::path& path) {
             chrSize,
             cartridge.mirroring_);
     }
+    if (cartridge.mapperId_ == 2) {
+        if (cartridge.prgRam_.empty()) {
+            cartridge.prgRam_.resize(8 * 1024);
+        }
+        cartridge.mapper_ = std::make_unique<UxromMapper>(
+            prgSize,
+            cartridge.mirroring_);
+            
+    } 
+    
+     if (cartridge.mapperId_ == 3) {
+     cartridge.mapper_ = std::make_unique<CnromMapper>(
+         prgSize,
+         chrSize,
+         cartridge.mirroring_);
+ }
+     if (cartridge.mapperId_ == 4) {
+        if (cartridge.prgRam_.empty()) {
+         cartridge.prgRam_.resize(8 * 1024);
+     }
+     cartridge.mapper_ = std::make_unique<Mmc3Mapper>(
+         prgSize,
+         cartridge.chrData_.size(),
+         cartridge.mirroring_);
+ }
+
     if (cartridge.mapperId_ == 9) {
         cartridge.mapper_ = std::make_unique<Mmc2Mapper>(
             prgSize,
@@ -269,12 +297,28 @@ void Cartridge::ppuWrite(std::uint16_t address, std::uint8_t value) {
         mapping.offset < chrData_.size()) {
         chrData_[mapping.offset] = value;
     }
-}    
+}   
+
+void Cartridge::clockCpuCycle() {
+    if (mapper_) {
+        mapper_->clockCpuCycle();
+    }
+}
+
+void Cartridge::clockPpuAddress(std::uint16_t address) {
+    if (mapper_) {
+        mapper_->clockPpuAddress(address);
+    }
+}
+
+bool Cartridge::irqPending() const noexcept {
+    return mapper_ ? mapper_->irqPending() : false;
+}
 
 void Cartridge::setMmc1TraceStream(std::ostream* stream) noexcept {
     if (auto* mmc1 = dynamic_cast<Mmc1Mapper*>(mapper_.get())) {
         mmc1->setTraceStream(stream);
     }
 }
-      
-} //namespace runamuck
+
+} // namespace runamuck

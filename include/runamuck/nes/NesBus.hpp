@@ -29,6 +29,7 @@ public:
         ControllerButton button,
         bool pressed);
 
+    void clockCpuCycle() override;
     std::uint8_t read(std::uint16_t address) override;
     void write(std::uint16_t address, std::uint8_t value) override;
 

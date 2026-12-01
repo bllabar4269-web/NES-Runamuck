@@ -1,6 +1,7 @@
 #include "runamuck/cpu/Cpu6502.hpp"
 
 #include <array>
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
 
@@ -9,13 +10,20 @@ namespace {
 class TestBus : public runamuck::Bus {
 public:
     std::array<std::uint8_t, 65536> memory{};
+    std::uint32_t clockedCycles = 0;
+    std::uint32_t lastWriteCycle = 0;
 
     std::uint8_t read(std::uint16_t address) override {
         return memory[address];
     }
 
     void write(std::uint16_t address, std::uint8_t value) override {
+        lastWriteCycle = clockedCycles;
         memory[address] = value;
+    }
+
+    void clockCpuCycle() override {
+        ++clockedCycles;
     }
 };
 
@@ -41,7 +49,9 @@ int main() {
     bus.memory[0x8000] = 0xa9;
     bus.memory[0x8001] = 0x42;
     cpu.reset();
+    bus.clockedCycles = 0;
     require(cpu.step() == 2, "LDA immediate cycle count");
+    require(bus.clockedCycles == 2, "clocks each LDA immediate bus cycle");
     require(cpu.a == 0x42, "LDA immediate loads A");
     require(cpu.pc == 0x8002, "LDA immediate advances PC");
 
@@ -53,8 +63,17 @@ int main() {
 
     bus.memory[0x8004] = 0x85;
     bus.memory[0x8005] = 0x20;
+    bus.clockedCycles = 0;
+    bus.lastWriteCycle = 0;
     require(cpu.step() == 3, "STA zero-page cycle count");
+    require(bus.clockedCycles == 3, "clocks each STA zero-page bus cycle");
+    require(bus.lastWriteCycle == 3, "performs STA on its final bus cycle");
     require(bus.memory[0x20] == 0x43, "STA zero-page writes memory");
+
+    bus.memory[0x8006] = 0xea;
+    bus.clockedCycles = 0;
+    require(cpu.step() == 2, "NOP cycle count");
+    require(bus.clockedCycles == 2, "clocks NOP's idle cycle");
 
     resetVector(bus, 0x9000);
     bus.memory[0x9000] = 0x18;
@@ -130,6 +149,32 @@ int main() {
     cpu.step();
     require((cpu.status & runamuck::Cpu6502::breakFlag) == 0, "PLP does not retain the break flag");
     require((cpu.status & runamuck::Cpu6502::unusedFlag) != 0, "PLP keeps the unused flag set");
+
+    resetVector(bus, 0x8000);
+    bus.memory[0x8000] = 0x58;
+    bus.memory[0x8001] = 0xea;
+    bus.memory[0xfffe] = 0x00;
+    bus.memory[0xffff] = 0x90;
+    cpu.reset();
+    cpu.setIrqLine(true);
+    require(cpu.step() == 2, "masked IRQ line allows CLI to execute");
+    require(cpu.step() == 7 && cpu.pc == 0x9000,
+            "asserted IRQ line is serviced after CLI");
+
+    resetVector(bus, 0x8000);
+    bus.memory[0x8000] = 0xea;
+    bus.memory[0x9000] = 0x40;
+    cpu.reset();
+    cpu.status &= static_cast<std::uint8_t>(
+        ~runamuck::Cpu6502::interruptDisableFlag);
+    cpu.setIrqLine(true);
+    require(cpu.step() == 7 && cpu.pc == 0x9000,
+            "asserted IRQ line vectors to the IRQ handler");
+    cpu.setIrqLine(false);
+    require(cpu.step() == 6 && cpu.pc == 0x8000,
+            "RTI returns after the IRQ line deasserts");
+    require(cpu.step() == 2 && cpu.pc == 0x8001,
+            "deasserted IRQ does not retrigger after RTI");
 
     std::cout << "All CPU tests passed.\n";
     return 0;

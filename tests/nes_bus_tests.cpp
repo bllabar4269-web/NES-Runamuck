@@ -111,6 +111,15 @@ int main() {
             "OAM DMA copies a full page and wraps from OAMADDR");
     }
 
+    runamuck::NesBus clockBus;
+    auto clockPpu = std::make_shared<runamuck::Ppu>();
+    clockBus.setPpu(clockPpu);
+    for (std::uint32_t cycle = 0; cycle < 29781; ++cycle) {
+        clockBus.clockCpuCycle();
+    }
+    require(clockPpu->frameComplete(),
+            "advances the PPU by three dots per CPU cycle");
+
     runamuck::NesBus controllerBus;
     controllerBus.setControllerButton(
         0, runamuck::ControllerButton::a, true);

@@ -28,6 +28,9 @@ add_library(runamuck_cpu
     src/nes/PpuBus.cpp
     src/nes/Ppu.cpp
     src/nes/Apu.cpp
+    src/nes/UxromMapper.cpp
+    src/nes/UxromMapper.cpp
+    src/nes/ExtendedMappers.cpp
 )
 
 target_link_libraries(runamuck_cpu PRIVATE runamuck_options)
@@ -74,6 +77,13 @@ add_executable(ppu_tests
 target_link_libraries(ppu_tests PRIVATE runamuck_cpu runamuck_options)
 add_test(NAME ppu_tests COMMAND ppu_tests)
 
+add_executable(scanline_tests
+    tests/scanline_tests.cpp
+)
+
+target_link_libraries(scanline_tests PRIVATE runamuck_cpu runamuck_options)
+add_test(NAME scanline_tests COMMAND scanline_tests)
+
 if(MSVC)
     set(SDL_SHARED OFF CACHE BOOL "" FORCE)
     set(SDL_STATIC ON CACHE BOOL "" FORCE)
@@ -97,5 +107,7 @@ if(MSVC)
         SDL3::SDL3-static
         gdi32
         user32
+        comdlg32
     )
+       
 endif()

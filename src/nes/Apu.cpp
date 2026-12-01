@@ -40,6 +40,11 @@ constexpr std::array<std::uint16_t, 16> kNoisePeriodTable = {
     202, 254, 380, 508, 762, 1016, 2034, 4068
 };
 
+constexpr std::array<std::uint16_t, 16> kDmcRateTableNTSC = {
+    428, 380, 340, 320, 286, 254, 226, 214,
+    190, 160, 142, 128, 106, 84, 72, 54
+};
+
 } // namespace
 
 Apu::Apu() {
@@ -55,6 +60,11 @@ void Apu::reset() {
     noise_ = NoiseChannel{};
     noise_.shiftRegister = 1;
 
+    dmc_ = DmcChannel{};
+    dmc_.timerPeriod = kDmcRateTableNTSC[0];
+    dmc_.timerCounter = dmc_.timerPeriod - 1;
+    dmcStallCycles_ = 0;
+
     fiveStepMode_ = false;
     irqInhibit_ = false;
     frameIrq_ = false;
@@ -65,6 +75,16 @@ void Apu::reset() {
     highPassPrevOut_ = 0.0f;
     lowPassPrevOut_ = 0.0f;
     sampleBuffer_.clear();
+}
+
+void Apu::setDmcReadCallback(DmcReadCallback callback) {
+    dmcReadCallback_ = std::move(callback);
+}
+
+std::uint8_t Apu::consumeDmcStallCycles() noexcept {
+    const std::uint8_t cycles = dmcStallCycles_;
+    dmcStallCycles_ = 0;
+    return cycles;
 }
 
 void Apu::Envelope::clock() {
@@ -201,6 +221,71 @@ std::uint8_t Apu::NoiseChannel::output() const noexcept {
     return envelope.output();
 }
 
+void Apu::DmcChannel::restartSample() noexcept {
+    currentAddress = sampleAddress;
+    bytesRemaining = sampleLength;
+}
+
+void Apu::DmcChannel::clockTimer() noexcept {
+    if (timerCounter > 0) {
+        --timerCounter;
+        return;
+    }
+    timerCounter = timerPeriod - 1;
+
+    if (!silenceFlag) {
+        if ((shiftRegister & 0x01u) != 0) {
+            if (outputLevel <= 125) {
+                outputLevel += 2;
+            }
+        } else {
+            if (outputLevel >= 2) {
+                outputLevel -= 2;
+            }
+        }
+    }
+    shiftRegister >>= 1;
+
+    if (bitsRemaining > 0) {
+        --bitsRemaining;
+    }
+
+    if (bitsRemaining == 0) {
+        bitsRemaining = 8;
+        if (sampleBufferEmpty) {
+            silenceFlag = true;
+        } else {
+            silenceFlag = false;
+            shiftRegister = sampleBuffer;
+            sampleBufferEmpty = true;
+        }
+    }
+}
+
+void Apu::fillDmcSampleBuffer() {
+    if (!dmc_.sampleBufferEmpty || dmc_.bytesRemaining == 0 || !dmcReadCallback_) {
+        return;
+    }
+
+    dmc_.sampleBuffer = dmcReadCallback_(dmc_.currentAddress);
+    dmc_.sampleBufferEmpty = false;
+    dmcStallCycles_ += 4;
+
+    if (dmc_.currentAddress == 0xFFFF) {
+        dmc_.currentAddress = 0x8000;
+    } else {
+        ++dmc_.currentAddress;
+    }
+
+    --dmc_.bytesRemaining;
+    if (dmc_.bytesRemaining == 0) {
+        if (dmc_.loop) {
+            dmc_.restartSample();
+        } else if (dmc_.irqEnabled) {
+            dmc_.irqPending = true;
+        }
+    }
+}
 void Apu::clockQuarterFrame() {
     pulse1_.envelope.clock();
     pulse2_.envelope.clock();
@@ -220,6 +305,7 @@ float Apu::mixOutput() const noexcept {
     const float p2 = static_cast<float>(pulse2_.output());
     const float tri = static_cast<float>(triangle_.output());
     const float noi = static_cast<float>(noise_.output());
+    const float dmc = static_cast<float>(dmc_.output());
 
     float pulseOut = 0.0f;
     if (p1 + p2 > 0.0f) {
@@ -227,7 +313,7 @@ float Apu::mixOutput() const noexcept {
     }
 
     float tndOut = 0.0f;
-    const float tndDenom = (tri / 8227.0f) + (noi / 12241.0f);
+    const float tndDenom = (tri / 8227.0f) + (noi / 12241.0f) + (dmc / 22638.0f);
     if (tndDenom > 0.0f) {
         tndOut = 159.79f / ((1.0f / tndDenom) + 100.0f);
     }
@@ -238,6 +324,8 @@ float Apu::mixOutput() const noexcept {
 void Apu::clock() {
     // Triangle clocks at CPU rate; Pulse, Noise, and Frame Sequencer clock at APU rate (CPU / 2)
     triangle_.clockTimer();
+    dmc_.clockTimer();
+    fillDmcSampleBuffer();
 
     evenCycle_ = !evenCycle_;
     if (evenCycle_) {
@@ -301,7 +389,9 @@ std::uint8_t Apu::readStatus() {
     if (pulse2_.lengthCounter > 0) status |= 0x02u;
     if (triangle_.lengthCounter > 0) status |= 0x04u;
     if (noise_.lengthCounter > 0) status |= 0x08u;
+    if (dmc_.bytesRemaining > 0) status |= 0x10u;
     if (frameIrq_) status |= 0x40u;
+    if (dmc_.irqPending) status |= 0x80u;
 
     frameIrq_ = false;
     return status;
@@ -399,6 +489,24 @@ void Apu::writeRegister(std::uint16_t address, std::uint8_t value) {
         noise_.envelope.start = true;
         break;
 
+    case 0x4010:
+        dmc_.irqEnabled = (value & 0x80u) != 0;
+        dmc_.loop = (value & 0x40u) != 0;
+        dmc_.timerPeriod = kDmcRateTableNTSC[value & 0x0fu];
+        if (!dmc_.irqEnabled) {
+            dmc_.irqPending = false;
+        }
+        break;
+    case 0x4011:
+        dmc_.outputLevel = value & 0x7fu;
+        break;
+    case 0x4012:
+        dmc_.sampleAddress = static_cast<std::uint16_t>(0xc000u + (static_cast<std::uint16_t>(value) << 6));
+        break;
+    case 0x4013:
+        dmc_.sampleLength = static_cast<std::uint16_t>((static_cast<std::uint16_t>(value) << 4) + 1u);
+        break;
+
     // Status & Channel Enable ($4015)
     case 0x4015:
         pulse1_.enabled = (value & 0x01u) != 0;
@@ -412,7 +520,18 @@ void Apu::writeRegister(std::uint16_t address, std::uint8_t value) {
 
         noise_.enabled = (value & 0x08u) != 0;
         if (!noise_.enabled) noise_.lengthCounter = 0;
+        
+        dmc_.irqPending = false;
+        if ((value & 0x10u) != 0) {
+            if (dmc_.bytesRemaining == 0) {
+                dmc_.restartSample();
+                fillDmcSampleBuffer();
+            }
+        } else {
+            dmc_.bytesRemaining = 0;
+        }
         break;
+ 
 
     // Frame Counter ($4017)
     case 0x4017:
